@@ -147,9 +147,9 @@ def test_refuses_line_marginalisation(observations):
         predict(make_model(marginalize=True), rmat, FakeSPS())
 
 
-# %% free line columns marginalised under a uniform EW prior
+# %% line columns with their flux from a rest-frame EW parameter
 
-OIII = LineColumn("[OIII]", ("[O III] 5007",), ew_max=1e4)
+OIII = LineColumn("[OIII]", ("[O III] 5007",), ew="ew_oiii")
 
 
 def rmat_obs(wave, flux, mask=None):
@@ -164,15 +164,17 @@ def rmat_obs(wave, flux, mask=None):
     return obs
 
 
-def with_columns(columns, **kwargs):
-    """Return make_model() with free line columns."""
+def with_columns(columns, ew=0.0, **kwargs):
+    """Return make_model() with line columns, each EW parameter at ``ew``."""
     model = make_model(**kwargs)
+    for col in columns:
+        model.params[col.ew] = np.array([ew])
     model.parse_line_columns(columns)
     return model
 
 
 def line_only(wave, sps):
-    """Return the noise-free prediction with the fixed lines and that of [OIII]5007 alone."""
+    """Return the noise-free prediction with the SPS lines and that of [OIII]5007 alone."""
     full = predict(make_model(), rmat_obs(wave, np.ones(wave.size)), sps)
     model = make_model()
     model._use_eline = np.array([True, False])
@@ -180,84 +182,40 @@ def line_only(wave, sps):
     return full, full - predict(model, rmat_obs(wave, np.ones(wave.size)), sps)
 
 
-def test_column_recovers_sps_flux(observations):
-    """On noise-free data a wide box gives the SPS flux and App. E's term minus ln b."""
+def test_column_flux_is_ew_times_continuum(observations):
+    """A column adds its line at flux EW (1 + z) c(lambda) c / lambda^2 with the SPS line shape."""
     wave = observations[0]
     sps = FakeSPS()
     full, line = line_only(wave, sps)
-    model = with_columns([OIII])
+    model = with_columns([OIII], ew=5.0)
     out = predict(model, rmat_obs(wave, full), sps)
-    res = model._line_marginal
-    flux = LINES[1][1] * float(np.squeeze(model.flux_norm()))
-    # the fixture's continuum is ~1e9 times its line peak, so data - base loses ~1e-7 of the line
-    assert res.amplitude[0] == pytest.approx(flux, rel=1e-5)
-    assert np.allclose(out, full, rtol=0, atol=1e-6 * full.max())
-    precision = np.sum((line / flux) ** 2) / 1e-20
-    expect = 0.5 * np.log(2 * np.pi / precision) - np.log(model._line_column_upper[0])
-    assert model._ln_eline_penalty == pytest.approx(expect, abs=1e-6)
-
-
-def test_column_bound_is_ew_times_continuum(observations):
-    """With W at the line's own EW the MLE sits on the bound and ln P_B = ln 1/2."""
-    wave = observations[0]
-    sps = FakeSPS()
-    full, _ = line_only(wave, sps)
-    model = with_columns([OIII])
-    predict(model, rmat_obs(wave, full), sps)
     mu = LINES[0][1]
-    cont = np.interp(mu, wave, model._resolved_continuum) * 2.998e18 / mu**2  # z = 0
-    # W from the fitted flux, since rounding moves it ~0.1 sigma from the SPS flux here
-    ew = model._line_marginal.amplitude[0] / cont
-    model = with_columns([OIII._replace(ew_max=ew)])
-    predict(model, rmat_obs(wave, full), sps)
-    s = np.sqrt(model._line_marginal.covariance[0, 0])
-    b = model._line_column_upper[0]
-    assert model._line_marginal.amplitude[0] == pytest.approx(b, rel=1e-6)
-    expect = 0.5 * np.log(2 * np.pi * s**2) - np.log(b) + np.log(0.5)
-    assert model._ln_eline_penalty == pytest.approx(expect, abs=1e-4)
-
-
-def test_column_without_pixels_drops_out(observations):
-    """A column whose line has no fitted pixels adds nothing to the penalty or the spectrum."""
-    wave = observations[0]
-    sps = FakeSPS()
-    full, line = line_only(wave, sps)
-    mask = np.abs(wave - LINES[0][1]) > 20.0
-    model = with_columns([OIII])
-    out = predict(model, rmat_obs(wave, full, mask=mask), sps)
+    flux = 5.0 * np.interp(mu, wave, model._resolved_continuum) * 2.998e18 / mu**2  # z = 0
+    sps_flux = LINES[1][1] * float(np.squeeze(model.flux_norm()))
+    expect = line * flux / sps_flux
+    assert np.allclose(out - full, expect, rtol=0, atol=1e-6 * expect.max())
     assert model._ln_eline_penalty == 0.0
-    assert model._line_marginal.amplitude[0] == 0.0
-    assert np.allclose(out, full - line, rtol=0, atol=1e-6 * full.max())
 
 
-def test_added_column_keeps_sps_lines(observations):
-    """A non-replacing (broad) column adds to the SPS line, and fits zero on data without it."""
+def test_column_at_zero_ew_keeps_sps_lines(observations):
+    """A column with EW 0 leaves the SPS prediction, lines included, as it is."""
     wave = observations[0]
     sps = FakeSPS()
     full, _ = line_only(wave, sps)
-    broad = LineColumn("[OIII] broad", ("[O III] 5007",), ew_max=1e3, sigma="eline_sigma_broad",
-                       velocity="eline_vbroad", replace=False)
-    model = with_columns([broad])
-    model.params["eline_sigma_broad"] = np.array([150.0])
-    model.params["eline_vbroad"] = np.array([-50.0])
-    out = predict(model, rmat_obs(wave, full), sps)
-    s = np.sqrt(model._line_marginal.covariance[0, 0])
-    assert abs(model._line_marginal.amplitude[0]) < 1e-6 * s
-    assert np.allclose(out, full, rtol=0, atol=1e-6 * full.max())
-
-
-def test_column_refuses_zero_continuum(observations):
-    """A bound W c <= 0 (no model continuum at the line) raises ValueError, so theta is rejected."""
-    wave = observations[0]
-    model = with_columns([OIII])
-    with pytest.raises(ValueError, match="positive"):
-        predict(model, rmat_obs(wave, np.full(wave.size, 1e-8)), FakeSPS(continuum=False))
+    assert np.array_equal(predict(with_columns([OIII]), rmat_obs(wave, full), sps), full)
 
 
 def test_column_needs_known_lines():
     """A column naming a line the model does not have raises."""
     with pytest.raises(ValueError, match="not in the line list"):
-        with_columns([LineColumn("x", ("[S II] 6716",), ew_max=10.0)])
+        with_columns([LineColumn("x", ("[S II] 6716",), ew="ew_x")])
+
+
+def test_column_needs_its_ew_parameter():
+    """A column whose EW parameter the model lacks raises."""
+    model = make_model()
+    with pytest.raises(ValueError, match="ew_oiii"):
+        model.parse_line_columns([OIII])
 
 
 def test_flat_prior_penalty_is_the_integral(observations):

@@ -22,7 +22,7 @@ from ..sources.constants import to_cgs_at_10pc as to_cgs
 from ..sources.constants import cosmo, lightspeed, ckms, jansky_cgs
 from ..observation.observation import ResolutionMatrixSpectrum
 from ..observation.resolution import line_profile
-from .line_marginalisation import marginalise, mle_amplitudes
+from .line_marginalisation import mle_amplitudes
 
 try:
     from ..sources.fake_fsps import frac_line_err # a very rough estimate of the emission line emulator error
@@ -289,7 +289,7 @@ class SpecModel(ProspectorParams):
         if isinstance(obs, ResolutionMatrixSpectrum):
             return self._predict_spec_rmatrix(obs)
         if self.line_columns:
-            raise NotImplementedError("free line columns need a ResolutionMatrixSpectrum observation")
+            raise NotImplementedError("line columns need a ResolutionMatrixSpectrum observation")
 
         # redshift model wavelength
         obs_wave = self.observed_wave(self._wave, do_wavecal=False)
@@ -391,11 +391,10 @@ class SpecModel(ProspectorParams):
                             smoothtype="vel", fftsmooth=True, inres=lib)
         cont[inreach] = self.add_damping_wing(rest, self.add_dla(rest, smooth))
 
-        # emission lines at intrinsic widths; lines in a replacing column are left out
+        # emission lines at intrinsic widths
         lines = np.zeros(fine.size)
         added = np.zeros(len(self._ewave_obs), dtype=bool)
         columns = []
-        self._line_marginal = None
 
         if self._want_lines and self._need_lines:
             if np.any(self._fit_eline & self._use_eline):
@@ -404,7 +403,7 @@ class SpecModel(ProspectorParams):
 
             width = float(np.atleast_1d(self.params.get("eline_sigma", sigma))[0])
             elum = self._eline_lum * self.flux_norm() / a
-            fixed = self._fix_eline & self._use_eline & ~self._replaced_eline
+            fixed = self._fix_eline & self._use_eline
             for i in np.flatnonzero(fixed):
                 sl, g = line_profile(fine, self._ewave_obs[i], width)
                 if g.size:
@@ -428,7 +427,7 @@ class SpecModel(ProspectorParams):
 
         response = obs.compute_response(spec=spec, extra_mask=True, **self.params)
         if columns:
-            spec = spec + self._marginalise_columns(obs, rprime, columns, spec, response)
+            spec = spec + self._column_spectrum(obs, rprime, columns)
             self._resolved_lines = spec - self._resolved_continuum
             self._fix_eline_pixelmask = self._resolved_lines != 0
         self._speccal = response
@@ -463,44 +462,27 @@ class SpecModel(ProspectorParams):
                 out.append((j, rows, vals, centre))
         return out
 
-    def _marginalise_columns(self, obs, rprime, columns, spec, response):
-        """Marginalise the free column amplitudes and return their line spectrum at the MLE.
+    def _column_spectrum(self, obs, rprime, columns):
+        """Return the line spectrum of the columns after R', before the response.
 
-        Each amplitude is the column's line flux, with a uniform prior on its rest-frame
-        equivalent width from 0 to ``ew_max``. The continuum that turns the width into a flux is
-        the model continuum after R' at the strongest line of the column. The data are taken to
-        have known independent Gaussian noise. The marginal penalty is added to
-        ``_ln_eline_penalty`` and the result is cached as ``_line_marginal``.
+        A column's line flux is its rest-frame equivalent width parameter times (1 + z) times the
+        model continuum after R' at the column's strongest line. Nothing is added to
+        ``_ln_eline_penalty``.
         """
-        noise = obs.noise
-        if noise is not None and (getattr(noise, "kernels", []) or getattr(noise, "f_outlier", 0)):
-            raise NotImplementedError("free line columns need independent Gaussian noise, "
-                                      "without noise kernels or outliers")
         idx = np.array([c[0] for c in columns])
         centre = np.array([c[3] for c in columns])
-        ew_max = np.array([self.line_columns[j].ew_max for j in idx], dtype=float)
+        ew = np.array([float(np.atleast_1d(self.params[self.line_columns[j].ew])[0]) for j in idx])
         a = 1 + float(np.atleast_1d(self._zred)[0])
         # continuum per unit wavelength at the line, times (1 + z), turns rest EW into line flux
         cont = np.interp(centre, obs.wavelength, self._resolved_continuum)
-        upper = ew_max * a * cont * lightspeed / centre**2
+        flux = ew * a * cont * lightspeed / centre**2
 
         # R' on the sparse templates touches only the fine-grid points near each line
         rows = np.concatenate([c[1] for c in columns])
         cols = np.repeat(np.arange(len(columns)), [c[1].size for c in columns])
         fine_templates = csc_matrix((np.concatenate([c[2] for c in columns]), (rows, cols)),
                                     shape=(rprime.shape[1], len(columns)))
-        templates = (rprime @ fine_templates).toarray()
-        ivar = np.zeros(spec.size)
-        ivar[obs.mask] = obs.uncertainty[obs.mask] ** -2.0
-        resid = np.where(obs.mask, obs.flux - spec * response, 0.0)
-        result = marginalise(resid, ivar, templates * response[:, None], upper)
-
-        self._ln_eline_penalty += result.ln_penalty
-        self._line_marginal = result
-        self._line_column_index = idx
-        self._line_column_upper = upper
-        return templates @ result.amplitude
-
+        return (rprime @ fine_templates).toarray() @ flux
 
     def predict_lines(self, obs, **extras):
         """Generate a prediction for the observed nebular line fluxes.  This method assumes
@@ -806,29 +788,27 @@ class SpecModel(ProspectorParams):
                                        self.params["elines_to_ignore"])
 
     def parse_line_columns(self, line_columns=None):
-        """Cache the line indices of each free line column.
+        """Cache the line indices of each line column.
 
         Parameters
         ----------
         line_columns : list of LineColumn, optional
-            Free amplitudes marginalised under a uniform prior on the equivalent width. Only
-            supported for ResolutionMatrixSpectrum observations.
+            Line groups added to the SPS lines, each with its flux set by a rest-frame equivalent
+            width parameter. Only supported for ResolutionMatrixSpectrum observations.
         """
         self.line_columns = list(line_columns or [])
         self._column_lines = []
-        self._replaced_eline = False
         if not self.line_columns:
             return
         names = np.char.strip(np.asarray(self.emline_info["name"]).astype(str))
-        self._replaced_eline = np.zeros(len(names), dtype=bool)
         for col in self.line_columns:
+            if col.ew not in self.params:
+                raise ValueError(f"column {col.name} needs the parameter {col.ew}")
             idx = np.flatnonzero(np.isin(names, col.lines))
             missing = sorted(set(col.lines) - set(names[idx]))
             if missing:
                 raise ValueError(f"lines {missing} of column {col.name} are not in the line list")
             self._column_lines.append(idx)
-            if col.replace:
-                self._replaced_eline[idx] = True
 
     def fit_mle_elines(self, obs, calibrated_spec, sigma_spec=None):
         """Compute the maximum likelihood and, optionally, MAP emission line
@@ -1169,7 +1149,7 @@ class AGNSpecModel(SpecModel):
             ndarray of shape ``(nwave,)`` in units of maggies.
         """
         if self.line_columns:
-            raise NotImplementedError("free line columns are not supported by AGNSpecModel")
+            raise NotImplementedError("line columns are not supported by AGNSpecModel")
         # redshift wavelength
         obs_wave = self.observed_wave(self._wave, do_wavecal=False)
         self._outwave = obs.get('wavelength', obs_wave)
