@@ -84,7 +84,7 @@ class NebSSPBasis(SSPBasis):
               "add_igm_absorption", "igm_factor",
               "add_neb_emission", "add_neb_continuum", "nebemlineinspec",
               "fagn", "agn_tau"]
-        reserved_params = kwargs.pop("reserved_params", []) + rp
+        reserved_params = list(reserved_params) + rp
         super().__init__(reserved_params=reserved_params, **kwargs)
         for k in ["add_igm_absorption", "add_dust_emission", "add_neb_emission", "nebemlineinspec"]:
             self.ssp.params[k] = False            
@@ -125,9 +125,9 @@ class NebSSPBasis(SSPBasis):
         # mimic the "nebemlineinspec" function in FSPS
         if self.params.get("nebemlineinspec", False):
             if self.ssp.params["smooth_velocity"] == True:
-                dlam = self.emline_wavelengths*self.ssp.params["sigma_smooth"]/2.9979E18*1E13 #smoothing variable is in km/s
+                dlam = self.emline_wavelengths*self.params.get("sigma_smooth", 0.0)/2.9979E18*1E13 #smoothing variable is in km/s
             else:
-                dlam = self.ssp.params["sigma_smooth"] #smoothing variable is in AA
+                dlam = self.params.get("sigma_smooth", 0.0) #smoothing variable is in AA
             nearest_id = np.searchsorted(wave, self.emline_wavelengths)
             neb_res_min = wave[nearest_id]-wave[nearest_id-1]
             dlam = np.max([dlam,neb_res_min*2], axis=0)
@@ -211,7 +211,7 @@ class NebStepBasis(FastStepBasis):
               "add_igm_absorption", "igm_factor",
               "add_neb_emission", "add_neb_continuum", "nebemlineinspec",
               "fagn", "agn_tau"]
-        reserved_params = kwargs.pop("reserved_params", []) + rp
+        reserved_params = list(reserved_params) + rp
         super().__init__(reserved_params=reserved_params, **kwargs)
         for k in ["add_igm_absorption", "add_dust_emission", "add_neb_emission", "nebemlineinspec"]:
             self.ssp.params[k] = False            
@@ -250,9 +250,9 @@ class NebStepBasis(FastStepBasis):
         # mimic the "nebemlineinspec" function in FSPS
         if self.params.get("nebemlineinspec", False):
             if self.ssp.params["smooth_velocity"] == True:
-                dlam = self.emline_wavelengths*self.ssp.params["sigma_smooth"]/2.9979E18*1E13 #smoothing variable is in km/s
+                dlam = self.emline_wavelengths*self.params.get("sigma_smooth", 0.0)/2.9979E18*1E13 #smoothing variable is in km/s
             else:
-                dlam = self.ssp.params["sigma_smooth"] #smoothing variable is in AA
+                dlam = self.params.get("sigma_smooth", 0.0) #smoothing variable is in AA
             nearest_id = np.searchsorted(wave, self.emline_wavelengths)
             neb_res_min = wave[nearest_id]-wave[nearest_id-1]
             dlam = np.max([dlam,neb_res_min*2], axis=0)
@@ -316,7 +316,7 @@ class NebCSPBasis(CSPSpecBasis):
               "add_igm_absorption", "igm_factor",
               "add_neb_emission", "add_neb_continuum", "nebemlineinspec",
               "fagn", "agn_tau"]
-        reserved_params = kwargs.pop("reserved_params", []) + rp
+        reserved_params = list(reserved_params) + rp
         super().__init__(reserved_params=reserved_params, **kwargs)
         for k in ["add_igm_absorption", "add_dust_emission", "add_neb_emission", "nebemlineinspec"]:
             self.ssp.params[k] = False
@@ -370,9 +370,9 @@ class NebCSPBasis(CSPSpecBasis):
         # mimic the "nebemlineinspec" function in FSPS
         if self.params.get("nebemlineinspec", False):
             if self.ssp.params["smooth_velocity"] == True:
-                dlam = self.emline_wavelengths*self.ssp.params["sigma_smooth"]/2.9979E18*1E13 #smoothing variable is in km/s
+                dlam = self.emline_wavelengths*self.params.get("sigma_smooth", 0.0)/2.9979E18*1E13 #smoothing variable is in km/s
             else:
-                dlam = self.ssp.params["sigma_smooth"] #smoothing variable is in AA
+                dlam = self.params.get("sigma_smooth", 0.0) #smoothing variable is in AA
             nearest_id = np.searchsorted(wave, self.emline_wavelengths)
             neb_res_min = wave[nearest_id]-wave[nearest_id-1]
             dlam = np.max([dlam,neb_res_min*2], axis=0)
