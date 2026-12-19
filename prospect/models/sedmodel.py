@@ -11,7 +11,6 @@ import os
 from numpy.polynomial.chebyshev import chebval, chebvander
 from scipy.interpolate import splrep, BSpline
 from scipy.signal import medfilt
-from scipy.sparse import csc_matrix
 
 from sedpy.observate import getSED
 from sedpy.smoothing import smoothspec
@@ -477,12 +476,11 @@ class SpecModel(ProspectorParams):
         cont = np.interp(centre, obs.wavelength, self._resolved_continuum)
         flux = ew * a * cont * lightspeed / centre**2
 
-        # R' on the sparse templates touches only the fine-grid points near each line
-        rows = np.concatenate([c[1] for c in columns])
-        cols = np.repeat(np.arange(len(columns)), [c[1].size for c in columns])
-        fine_templates = csc_matrix((np.concatenate([c[2] for c in columns]), (rows, cols)),
-                                    shape=(rprime.shape[1], len(columns)))
-        return (rprime @ fine_templates).toarray() @ flux
+        # one line spectrum on the fine grid, then R' once; rows of overlapping lines add
+        lines = np.zeros(rprime.shape[1])
+        for (_, rows, vals, _), f in zip(columns, flux):
+            lines += np.bincount(rows, weights=vals * f, minlength=lines.size)
+        return rprime @ lines
 
     def predict_lines(self, obs, **extras):
         """Generate a prediction for the observed nebular line fluxes.  This method assumes
